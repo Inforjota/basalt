@@ -4,6 +4,23 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/); versões [
 
 ## [Por lançar]
 
+### Prazos dos embeddings, índice incompleto assinalado e segredos sem falsos alarmes, ronda r25 (28/11/2026)
+
+- **Indexação da noite com prazo total:** o `basalt arrumar --auto` só tinha tempo por tentativa; com um fornecedor de
+  embeddings lento nos textos compridos, 8 pedaços podiam levar 32 minutos, e a reindexação que esgotava o tempo recomeçava
+  no mesmo processo, sem limite. Agora cada corrida da noite tem cerca de 28 minutos por espaço, grava o que fez (de minuto a
+  minuto, e não só de 25 em 25 pedaços) e deixa o resto para a corrida seguinte. `basalt indexar` continua sem prazo; aceita
+  `--prazo SEGUNDOS`.
+- **Pergunta com o fornecedor de embeddings a responder lixo:** uma resposta que não é JSON passava por 9 tentativas (quase
+  3 minutos) antes de a procura cair para as palavras — e a página desistia ao fim de 1. Agora a pergunta tem 40 s no total
+  para os embeddings; o aviso «já tens uma nota parecida» também.
+- **Índice incompleto deixa de passar por sucesso:** se o fornecedor responde com erro (HTTP 500, chave recusada, resposta
+  inválida) a algum pedaço, o `basalt indexar` e o `basalt arrumar --auto` saem com o código 3 e dizem quantos pedaços ficaram
+  por actualizar e porquê. Antes só o silêncio do fornecedor era assinalado. Quem tiver uma nota que o fornecedor recusa
+  sempre passa a ver o código 3 todas as noites, com o nome dela na mensagem.
+- **Segredos:** dizer que algo NÃO tem palavra-passe («sem palavra-passe (…). NAS = …», «não tem password», «no password»)
+  deixa de reter a nota como se tivesse uma em claro. «senha do NAS: …» com um valor continua a reter.
+
 ### IA de reserva e modelos 5.5 pela Messages API, ronda r23 (03/11/2026)
 
 - **`[ia.reserva]`:** um segundo fornecedor para quando o de `[ia]` ou de uma tarefa não responde (tempo esgotado, sem ligação,

@@ -489,10 +489,18 @@ def _dentro_de_cada(cfg, a, fn):
 
 def _sair_se_falhou(falhas, quem):
     """ARRUMAR_RC_v1 (r22): o cron/timer só vê o código de saída. O índice que ficou a meio (o fornecedor de embeddings calou-se)
-    ou a reindexação do auto_arrumar que falhou → código 3 com o porquê no stderr; o que se fez antes já está gravado."""
+    ou a reindexação do auto_arrumar que falhou → código 3 com o porquê no stderr; o que se fez antes já está gravado.
+    Ronda 25: «a meio» é qualquer pedaço por actualizar — também quando o fornecedor RESPONDE com erro, ou o prazo acaba."""
     if falhas:
         print(f"{quem}: " + " · ".join(falhas), file=sys.stderr)
         sys.exit(3)
+
+
+def _segundos(v):
+    n = float(v)
+    if not 0 < n < float("inf"):
+        raise ValueError(v)
+    return n
 
 
 def cmd_indexar(a):
@@ -502,9 +510,9 @@ def cmd_indexar(a):
 
     def um(esp):
         print(f"[{esp.nome}] ", end="", flush=True)
-        mudo = sig.indexar()
-        if mudo:
-            falhas.append(f"[{esp.nome}] o índice ficou a meio: o fornecedor de embeddings não respondeu ({mudo})")
+        r = sig.indexar(prazo=a.prazo) if getattr(a, "prazo", None) else sig.indexar()
+        if r:
+            falhas.append(f"[{esp.nome}] o índice ficou a meio: {r.porque()}")
     _dentro_de_cada(cfg, a, um)
     _sair_se_falhou(falhas, "indexar")
 
@@ -536,6 +544,7 @@ def cmd_arrumar(a):
     falhas = []
 
     def um(esp):
+        reindexada = False
         if a.auto:
             # ronda 9 (achado M6 da ronda 2): o timer nocturno faz o mesmo que o servidor numa volta do vigia — a Entrada (web.processar_entrada) —
             # e mais a arrumação das notas parecidas, o índice e as categorias, pelas MESMAS funções. Com --simular não escreve nada.
@@ -557,13 +566,17 @@ def cmd_arrumar(a):
                     aviso = auto_arrumar._correr()
                     if aviso:
                         falhas.append(f"[{esp.nome}] {aviso}")
+                        # ronda 25: a reindexação desta noite já gastou o tempo dela e não acabou — recomeçá-la aqui era
+                        # fazer o mesmo trabalho outra vez (só se faz aqui se ela nem chegou a arrancar)
+                        reindexada = auto_arrumar.NAO_ARRANCOU not in aviso
                 else:
                     print(f"[{esp.nome}] notas parecidas: sem IA ([{_seccao_ia(par)}] fornecedor = \"nenhum\"); não decidi nenhum par.",
                           file=sys.stderr)
             if not a.simular:
-                mudo = sig.indexar()
-                if mudo:
-                    falhas.append(f"[{esp.nome}] a reindexação ficou a meio: o fornecedor de embeddings não respondeu ({mudo})")
+                if not reindexada:
+                    r = sig.indexar(prazo=sig.PRAZO_LOTE)      # ronda 25: o lote da noite tem um prazo total
+                    if r:
+                        falhas.append(f"[{esp.nome}] a reindexação ficou a meio: {r.porque()}")
                 categorias.main()
         arrumar.relatorio()
     _dentro_de_cada(cfg, a, um)
@@ -720,6 +733,9 @@ def main(argv=None):
     for nome, fn, ajuda in (("indexar", cmd_indexar, "(re)construir o índice"), ("sincronizar", cmd_sincronizar, "memória ↔ cópia"),
                             ("arrumar", cmd_arrumar, "Entrada → notas, ligações, categorias"), ("estado", cmd_estado, "o que está configurado")):
         p = sub.add_parser(nome, help=ajuda); p.add_argument("--utilizador", "-u", default=""); p.set_defaults(fn=fn)
+        if nome == "indexar":
+            p.add_argument("--prazo", type=_segundos, metavar="S", help="parar ao fim de S segundos: grava o que fez, sai com o código 3 "
+                           "e a corrida seguinte continua daí (omissão: sem prazo)")
         if nome == "arrumar":
             p.add_argument("--auto", action="store_true", help="arrumação automática com a IA (ligar/arquivar/unir parecidas) + reindexar; para o timer nocturno")
             p.add_argument("--simular", action="store_true", help="com --auto: só dizer o que faria")

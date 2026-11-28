@@ -4,7 +4,8 @@ Indexa as notas do espaço (mais o que `[fontes_extra]` do basalt.toml trouxer) 
 encontra a nota certa mesmo sem as palavras exactas. Sem fornecedor de embeddings ([ia.embeddings]) o MESMO índice responde por
 palavras (BM25, basalt.lexical): menos esperto, mas funciona sem IA nenhuma. Nada sai para fora dos endereços configurados.
 
-  python -m basalt.sig indexar                 (re)constrói o índice; só re-embede o que mudou (por hash)
+  python -m basalt.sig indexar [--prazo S]     (re)constrói o índice; só re-embede o que mudou (por hash). --prazo: pára ao
+                                               fim de S segundos, grava o que fez e sai com 3 (o resto fica para a próxima)
   python -m basalt.sig procura "texto" [-n N] [--json]
   python -m basalt.sig pergunta "texto" [--json]      responde só com excertos da memória (precisa do chat em [ia])
   python -m basalt.sig guarda "texto" [--de ORIGEM]   ideia rápida → caixa de entrada
@@ -14,7 +15,7 @@ palavras (BM25, basalt.lexical): menos esperto, mas funciona sem IA nenhuma. Nad
 Índice: <dados>/semantica.sqlite. Espaço: BASALT_ESPACO (+ basalt.toml); BASALT_REAL, BASALT_SIG_DB, BASALT_INBOX,
 BASALT_EXCLUIR mandam campo a campo (ver basalt.config.Espaco).
 """
-import hashlib, json, os, re, shlex, sqlite3, subprocess, sys, unicodedata
+import hashlib, json, os, re, shlex, sqlite3, subprocess, sys, time, unicodedata
 from array import array
 from operator import mul
 from pathlib import Path
@@ -50,6 +51,44 @@ class EmbSemResposta(EmbErro):
     (9 tentativas × 120 s por pedaço)."""
 
 
+class EmbSemTempo(EmbErro):
+    """ronda 25 (prazo total): acabou o tempo que esta corrida (ou esta pergunta) tinha para os embeddings. Não diz nada do
+    fornecedor nem do pedaço — quem chamou pára aqui e fica com o que já tem."""
+
+
+_relogio = time.monotonic     # os testes trocam-no por um relógio contado (não se espera de verdade)
+
+
+class Orcamento:
+    """ronda 25 (prazo total): o tempo que uma corrida inteira pode gastar à espera do fornecedor, medido num relógio que não
+    anda para trás. Antes só havia tempo POR TENTATIVA: 9 tentativas possíveis por pedaço não são um prazo — um fornecedor
+    lento nos textos compridos levava o lote da noite para lá dos 1800 s, e uma pergunta que recebia respostas estragadas
+    esperava 9 × 20 s antes de cair para as palavras. `total` None = sem prazo (a primeira indexação de uma memória grande)."""
+
+    def __init__(self, total=None):
+        self.total = total
+        self.fim = None if total is None else _relogio() + total
+
+    def resta(self):
+        return None if self.fim is None else self.fim - _relogio()
+
+    def acabou(self):
+        return self.fim is not None and self.resta() <= 0
+
+    def tempo(self, t):
+        """o tempo de UMA tentativa: o pedido, cortado pelo que ainda resta do prazo."""
+        if self.fim is None:
+            return t
+        r = self.resta()
+        if r >= t:
+            return t
+        return max(1, int(r)) if r >= 1 else max(r, 0.05)
+
+
+SEM_PRAZO = Orcamento()
+PRAZO_LOTE = 1700     # s — o lote da noite (`arrumar --auto`): acaba sozinho, e grava, antes dos 1800 s de quem o espera
+
+
 def _prefixo(papel):
     # PORTE: o prefixo `search_query:`/`search_document:` é do nomic-embed-text (a omissão); outros modelos não o querem
     if "nomic" not in (ia().cfg.embeddings_modelo or "").lower():
@@ -80,32 +119,46 @@ CURTO = 600     # o texto mais curto que o embed tenta
 def _curto_ou_mudo(px, texto, kw, ult):
     """EMB_ENCURTA_SE_LENTO_v1 (r22, achado m4/A1-b): 2 tempos esgotados na INDEXAÇÃO podem ser do tamanho (CPU lento, 6000
     caracteres a passar do tempo_limite) — antes do EMB_SEM_RESPOSTA_v1 acabava por tentar mais curto e passava; sem isto a
-    corrida parava todas as noites no mesmo pedaço. Uma tentativa com o texto curto; calado outra vez → mudo."""
+    corrida parava todas as noites no mesmo pedaço. Uma tentativa com o texto curto; calado outra vez → mudo.
+    `kw` é uma função: os argumentos da tentativa, já com o que resta do prazo (ronda 25)."""
     try:
-        return _normalizar(ia().embeddings([px + texto[:CURTO]], **kw)[0])
+        return _normalizar(ia().embeddings([px + texto[:CURTO]], **kw())[0])
     except IASemResposta as e:
         raise EmbSemResposta(str(e)[:80] or ult)
     except IAIndisponivel as e:
         raise EmbErro(str(e)[:80] or ult)      # respondeu (não está mudo), mas recusou: salta só este pedaço
 
 
-def embed(texto, papel="document", tempo=None):
+def embed(texto, papel="document", tempo=None, orc=None):
     """Vector normalizado (array 'f'). O nomic-embed-text pede prefixo — sem ele os valores ficam todos altos e o disparate
     «parece» tudo (ver --autoteste do limiar). Tenta mais curto se o fornecedor recusar (HTTP 5xx); 3 falhas transitórias →
     EmbErro (o indexador salta esse pedaço). `tempo`: segundos por tentativa (None = o tempo_limite de [ia]). Sem resposta 2× →
     EmbSemResposta; na indexação (`tempo` None) antes disso uma tentativa com o texto curto (EMB_ENCURTA_SE_LENTO_v1) — com
-    `tempo` (alguém à espera) o tecto fica nas 2 tentativas."""
+    `tempo` (alguém à espera) o tecto fica nas 2 tentativas. `orc` (ronda 25): o prazo TOTAL de quem chama, seja qual for o
+    erro — cada tentativa só espera o que ainda resta dele, e quando acaba sai EmbSemTempo (também é um EmbErro)."""
     px, ult, mudo = _prefixo(papel), "", 0
-    kw = {"tempo": tempo} if tempo else {}
+    orc = orc or SEM_PRAZO
+
+    def kw():
+        if orc.acabou():
+            raise EmbSemTempo(ult or "o prazo acabou")
+        if orc.fim is None:
+            return {"tempo": tempo} if tempo else {}
+        base = tempo or getattr(getattr(ia(), "cfg", None), "tempo_limite", None) or 120
+        t = orc.tempo(base)
+        return {"tempo": t} if (tempo or t < base) else {}     # só o digo ao fornecedor quando difere do que ele já usaria
+
     for limite in (6000, 2000, CURTO):
         for _ in range(3):
             try:
-                return _normalizar(ia().embeddings([px + texto[:limite]], **kw)[0])
+                return _normalizar(ia().embeddings([px + texto[:limite]], **kw())[0])
             except IASemResposta as e:
                 # EMB_SEM_RESPOSTA_v1: sem resposta 2× → desisto já (não encurto: não é o tamanho). EMB_MUDO_SO_SILENCIO_v1:
                 # só conta o silêncio (tempo esgotado / sem ligação) — um «não é JSON» ou «não devolveu embedding» de um só
                 # pedaço parava a corrida inteira nesse pedaço
                 ult = str(e)[:80]; mudo += 1
+                if orc.acabou():       # a espera foi cortada pelo prazo de quem chama: não é o fornecedor que está mudo
+                    raise EmbSemTempo(ult)
                 if mudo >= 2:
                     if tempo is None and len(texto[:limite]) > CURTO:
                         return _curto_ou_mudo(px, texto, kw, ult)
@@ -243,11 +296,46 @@ def _hash(s):
     return "v2-" + hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()
 
 
-def indexar():
+class Indexacao:
+    """ronda 25 (resultado da corrida): o que ficou POR ACTUALIZAR no fim de um `indexar()`. Vale falso quando ficou tudo em
+    dia. Antes a função só devolvia o «mudo»: um fornecedor que respondia com erro a todos os pedaços (HTTP 500, chave
+    recusada, resposta estragada) deixava o índice como estava e quem corria a tarefa via sucesso.
+      mudo      o fornecedor calou-se (o texto do erro) — a corrida parou aí
+      prazo     os segundos do prazo da corrida, quando foi ele que a parou
+      erros     [(ref, porquê)] dos pedaços a que o fornecedor respondeu com erro (a corrida continuou)
+      resto     quantos ficaram por tentar depois de a corrida parar"""
+
+    def __init__(self):
+        self.mudo, self.prazo, self.erros, self.resto = None, None, [], 0
+
+    def __bool__(self):
+        return bool(self.mudo or self.prazo or self.erros)
+
+    def saltados(self):
+        return len(self.erros) + self.resto
+
+    def porque(self):
+        partes = []
+        if self.mudo:
+            partes.append(f"o fornecedor de embeddings não respondeu ({self.mudo})")
+        if self.prazo:
+            partes.append(f"o prazo de {self.prazo:g} s desta corrida acabou")
+        if self.erros:
+            partes.append(f"o fornecedor de embeddings respondeu com erro a {len(self.erros)} pedaço(s) ({self.erros[0][1]})")
+        return " · ".join(partes) + (f" — {self.saltados()} pedaço(s) por actualizar, ficam para a próxima corrida" if partes else "")
+
+
+def indexar(prazo=None):
+    """(re)constrói o índice e devolve uma Indexacao (falsa = tudo em dia). `prazo` (ronda 25): segundos que a corrida INTEIRA
+    pode levar; quando acabam pára, grava o que fez e diz o que ficou por fazer — a corrida seguinte continua daí (só
+    re-embebe o que mudou). Sem prazo corre até ao fim (a primeira indexação de uma memória grande pode levar horas)."""
+    if prazo is not None and not 0 < prazo < float("inf"):       # (um «nan» também cai aqui)
+        raise ValueError("o prazo da indexação tem de ser um número positivo de segundos")
+    orc = Orcamento(prazo)
     c = db(); itens = fontes()
     usar = _com_embeddings()
     tinha = {(a, b): (h, n or 0) for a, b, h, n in c.execute("SELECT fonte,ref,hash,length(vec) FROM pedaco")}
-    vistos, novos, falhas, mudo = set(), 0, [], None
+    vistos, novos, r, gravado = set(), 0, Indexacao(), _relogio()
     for fonte, ref, titulo, trecho in itens:
         vistos.add((fonte, ref)); h = _hash(trecho)
         h0, n0 = tinha.get((fonte, ref), (None, 0))
@@ -255,19 +343,23 @@ def indexar():
             continue
         vec = b""
         if usar:
-            if mudo:                                     # EMB_SEM_RESPOSTA_v1: o fornecedor calou-se nesta corrida →
-                falhas.append((ref, mudo)); continue     # os restantes ficam com a versão anterior (estão em `vistos`)
+            if r.mudo or r.prazo:                        # EMB_SEM_RESPOSTA_v1: o fornecedor calou-se nesta corrida (ou o prazo
+                r.resto += 1; continue                   # dela acabou) → os restantes ficam com a versão anterior (`vistos`)
             try:
-                vec = embed(trecho).tobytes()
+                vec = embed(trecho, orc=orc).tobytes()
+            except EmbSemTempo:
+                r.prazo = prazo; r.resto += 1; continue
             except EmbSemResposta as e:
-                mudo = str(e); falhas.append((ref, mudo)); continue
+                r.mudo = str(e) or "sem resposta"; r.resto += 1; continue
             except EmbErro as e:
-                falhas.append((ref, str(e))); continue     # salta este pedaço; volta na próxima corrida
+                r.erros.append((ref, str(e) or "erro")); continue     # salta este pedaço; volta na próxima corrida
         c.execute("INSERT OR REPLACE INTO pedaco (fonte,ref,titulo,trecho,hash,vec,atualizado) "
                   "VALUES (?,?,?,?,?,?,datetime('now'))", (fonte, ref, titulo, trecho, h, vec))
         novos += 1
-        if novos % 25 == 0:
-            c.commit(); print(f"  … {novos} embebidos", file=sys.stderr)
+        if novos % 25 == 0 or _relogio() - gravado >= 60:      # ronda 25: também de minuto a minuto — com o fornecedor lento,
+            c.commit(); gravado = _relogio()                   # 25 pedaços podiam não chegar antes de a corrida ser morta
+            if novos % 25 == 0:
+                print(f"  … {novos} embebidos", file=sys.stderr)
     # removo só os pedaços que já não existem; um que HOJE falhou está em `vistos`, logo mantém a versão anterior
     apagar = [k for k in tinha if k not in vistos]
     for fonte, ref in apagar:
@@ -277,9 +369,11 @@ def indexar():
     tot = c.execute("SELECT count(*) FROM pedaco").fetchone()[0]
     print(f"índice: {tot} pedaços · {novos} (re){'embebidos' if usar else 'indexados'} · {len(apagar)} removidos" +
           ("" if usar else " · só por palavras (sem fornecedor de embeddings)") +
-          (f" · {len(falhas)} saltados: {', '.join(r for r,_ in falhas[:5])}" if falhas else "") +
-          (f" · fornecedor de embeddings sem resposta ({mudo}) — o resto fica para a próxima corrida" if mudo else ""))
-    return mudo                  # ARRUMAR_RC_v1 (r22): quem corre a tarefa (`basalt indexar`, `arrumar --auto`) sai com código 3
+          (f" · {r.saltados()} saltados" + (": " + ", ".join(x for x, _ in r.erros[:5]) if r.erros else "") if r.saltados() else "") +
+          (f" · fornecedor de embeddings sem resposta ({r.mudo}) — o resto fica para a próxima corrida" if r.mudo else "") +
+          (f" · o prazo de {r.prazo:g} s acabou — o resto fica para a próxima corrida" if r.prazo else ""))
+    return r                     # ARRUMAR_RC_v1 (r22) + ronda 25: quem corre a tarefa (`basalt indexar`, `arrumar --auto`) sai com
+                                 # o código 3 quando ficou QUALQUER pedaço por actualizar, não só quando o fornecedor se calou
 
 
 def _excluidas():
@@ -411,7 +505,8 @@ def _pontuar(termo, linhas):
     para as palavras em vez de falhar (antes era erro)."""
     if _com_embeddings():
         try:
-            q = embed(termo, "query", tempo=_tempo_pergunta())   # EMB_PERGUNTA_CURTA_v1
+            t = _tempo_pergunta()                                # EMB_PERGUNTA_CURTA_v1
+            q = embed(termo, "query", tempo=t, orc=Orcamento(2 * t))   # ronda 25: 2 tentativas de tempo, seja qual for o erro
         except EmbErro as e:
             print(f"  aviso: sem embeddings agora ({e}) — procuro por palavras", file=sys.stderr)
             q = None
@@ -669,9 +764,17 @@ def main(argv=None):
 
 def _comando(a):
     if a[0] == "indexar":
-        mudo = indexar()
-        if mudo:                         # ARRUMAR_RC_v1 (r22): o `_reindexar` do auto_arrumar só vê a falha pelo código de saída
-            print(f"indexar: ficou a meio — o fornecedor de embeddings não respondeu ({mudo})", file=sys.stderr)
+        prazo = None
+        if "--prazo" in a[1:]:
+            try:
+                prazo = float(a[a.index("--prazo") + 1])
+            except (IndexError, ValueError):
+                prazo = 0
+            if not 0 < prazo < float("inf"):
+                sys.exit("python -m basalt.sig indexar [--prazo SEGUNDOS]")
+        r = indexar(prazo=prazo)
+        if r:                            # ARRUMAR_RC_v1 (r22): o `_reindexar` do auto_arrumar só vê a falha pelo código de saída
+            print(f"indexar: ficou a meio — {r.porque()}", file=sys.stderr)
             sys.exit(3)
         return None
     if a[0] == "estado":

@@ -87,7 +87,7 @@ def test_resposta_sem_embedding_nao_e_silencio(forn):
 def test_um_pedaco_que_responde_mal_nao_para_a_corrida(memoria, forn):
     nota(memoria, "a-estragada", "Esta nota faz o fornecedor responder ESTRAGADO.")
     nota(memoria, "b-boa", "Os barcos do porto precisam de manutenção.")
-    mudo = sig.indexar()
+    mudo = sig.indexar().mudo      # ronda 25: o indexar devolve o resultado inteiro; o «mudo» é um dos campos
     vecs = dict(sig.db().execute("SELECT ref, vec FROM pedaco"))
     assert vecs.get("b-boa#0"), f"a nota seguinte ficou sem vector: um erro de um só pedaço parou a corrida ({mudo!r})"
     assert mudo is None, f"a corrida acabou como «fornecedor mudo» ({mudo!r}) e o fornecedor respondeu"
@@ -129,7 +129,7 @@ def test_nota_comprida_lenta_nao_para_a_corrida_todas_as_noites(memoria, forn):
     forn.lento_acima_de, forn.lento_s = 700, 2
     nota(memoria, "a-comprida", "Os barcos do porto precisam de manutenção antes de Outubro, com velas e cordas novas. " * 10)
     nota(memoria, "b-curta", "As velas novas chegam amanhã.")
-    mudo = sig.indexar()
+    mudo = sig.indexar().mudo      # ronda 25: o indexar devolve o resultado inteiro; o «mudo» é um dos campos
     vecs = dict(sig.db().execute("SELECT ref, vec FROM pedaco"))
     assert vecs.get("a-comprida#0") and vecs.get("b-curta#0"), f"ficou sem vector ({mudo!r}): {sorted(k for k, v in vecs.items() if v)}"
     assert mudo is None

@@ -320,17 +320,23 @@ def _correr():
     return aviso or None
 
 
+PRAZO_REINDEXAR = 1700     # s — menos que os 1800 s que o `_reindexar` espera pelo filho
+NAO_ARRANCOU = "não arrancou"     # no aviso do `_reindexar`: o filho nem começou (quem chama pode indexar ele próprio)
+
+
 def _reindexar():
     """r22 (REINDEX_FALHA_v1): uma reindexação que não acaba em 1800 s rebentava com TimeoutExpired ANTES do resumo (o que se
     uniu/arquivou nessa noite ficava por dizer) e uma que saía com erro passava calada. Agora avisa no stderr e devolve a frase
     para o resumo, que sai na mesma; as mudanças já estão gravadas e a próxima indexação apanha-as."""
     try:
-        r = subprocess.run([sys.executable, "-m", "basalt.sig", "indexar"], capture_output=True, timeout=1800, cwd="/tmp",
-                           env=config.ambiente_filho())
+        # ronda 25: o filho leva o seu próprio prazo (PRAZO_REINDEXAR) — pára sozinho, GRAVA o que fez e sai com 3 antes de os
+        # 1800 s daqui o matarem a meio (morto, o que não estava gravado repetia-se na noite seguinte)
+        r = subprocess.run([sys.executable, "-m", "basalt.sig", "indexar", "--prazo", str(PRAZO_REINDEXAR)], capture_output=True,
+                           timeout=1800, cwd="/tmp", env=config.ambiente_filho())
     except subprocess.TimeoutExpired:
         porque, fim = "não acabou em 1800 s", ""
     except OSError as e:
-        porque, fim = f"não arrancou ({type(e).__name__})", ""
+        porque, fim = f"{NAO_ARRANCOU} ({type(e).__name__})", ""
     else:
         if r.returncode == 0:
             return ""
