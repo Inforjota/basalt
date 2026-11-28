@@ -84,24 +84,37 @@ def _revogar_ligacoes(dados, email: str) -> int:
     import sqlite3
     from . import oauth
     try:
-        return oauth.revogar_na_base(dados, email)
+        # r25 (MUDANCA_DURAVEL_v1): na mesma transacção fica a marca «esta conta está a mudar» — daqui até o `_revogar_depois`
+        # a tirar, o servidor não cria nem aceita ligações desta conta (mesmo reiniciado, mesmo com o toml antigo reposto)
+        return oauth.revogar_na_base(dados, email, mudanca="abre")
     except (oauth.Ocupado, sqlite3.Error, OSError) as e:
         _falha(f"não consegui revogar as ligações das IAs de {email} na base ({e}) — não mexi no basalt.toml "
                "(tenta outra vez, com o utilizador do serviço)")
 
 
-def _revogar_depois(dados, email: str) -> None:
+def _revogar_depois(dados, email: str, por_fechar: list) -> None:
     """r22 (REVOGA_DEPOIS_DO_TOML_v1, achado R1 da revisão externa à r13b): no `depois` do `_editar_toml` — o basalt.toml JÁ mudou e o trinco
-    ainda está tomado. Revoga outra vez o que nasceu entre a primeira revogação e a troca (o servidor a correr ainda tinha a conta
-    antiga): reiniciado antes de reler, com o toml antigo reposto, isso valia. Não pode lançar (o toml já mudou): se a base não
-    deixar, diz-se — o servidor revoga-as na próxima releitura."""
+    ainda está tomado. Revoga outra vez as ligações da conta. Não pode lançar (o toml já mudou).
+    r25 (MUDANCA_DURAVEL_v1): e tira, na mesma transacção, a marca que o `_revogar_ligacoes` deixou. Se a base não deixar, a falha
+    fica em `por_fechar` e o comando acaba com código de saída diferente de zero (`_por_fechar`) — antes dava um aviso e saía
+    com 0, com a ligação nascida a meio ainda viva. Agora nada nasce a meio: o que fica por fazer é só tirar a marca."""
     import sqlite3
     from . import oauth
     try:
-        oauth.revogar_na_base(dados, email)
+        oauth.revogar_na_base(dados, email, mudanca="fecha")
     except (oauth.Ocupado, sqlite3.Error, OSError) as e:
-        print(f"aviso: não consegui revogar outra vez as ligações das IAs de {email} na base ({e}); o servidor revoga-as quando "
-              "reler o basalt.toml (não o reponhas à mão antes disso)", file=sys.stderr, flush=True)
+        por_fechar.append(e)
+
+
+def _por_fechar(email: str, por_fechar: list, feito: str, apagada: bool = False) -> str:
+    """r25: o texto de quando a mudança ficou feita mas a segunda passagem pela base não («» se correu bem)."""
+    if not por_fechar:
+        return ""
+    fecho = ("a marca sai no `basalt apagados eliminar` (ou quando esse e-mail voltar a ter conta)" if apagada else
+             "o servidor fecha-o sozinho quando essa conta voltar a pedir uma ligação (se disser «tenta outra vez», é só repetir)")
+    return (f"{feito}, mas não consegui fechar a mudança na base das ligações das IAs ({por_fechar[0]}): as ligações antigas de "
+            f"{email} ficaram cortadas e nenhuma nova nasce até isso se fechar — {fecho}. Não reponhas um basalt.toml antigo à "
+            "mão antes disso")
 
 
 def _cfg(a):
@@ -270,11 +283,14 @@ def cmd_utilizador(a):
             _revogar_ligacoes(cfg.dados, email)   # ronda 13b: ligações de uma conta antiga com este e-mail não passam para a nova
             cortadas.append(email)
             return acrescentar_utilizador(t, bloco)
-        _editar_toml(caminho, novo, cortadas, depois=lambda: _revogar_depois(cfg.dados, email))   # r22 REVOGA_DEPOIS_DO_TOML_v1
+        por_fechar = []
+        _editar_toml(caminho, novo, cortadas, depois=lambda: _revogar_depois(cfg.dados, email, por_fechar))   # r22 REVOGA_DEPOIS_DO_TOML_v1
         cfg = config.carregar(caminho)
         e = cfg.espaco_de(cfg.utilizador(email)).criar()
         if cfg.git:
             _git_init(e)
+        if por_fechar:
+            _falha(_por_fechar(email, por_fechar, f"{email} ficou criado (espaço «{esp}»)"))
         print(f"✓ {email} criado (espaço «{esp}»)")
         return
     if not _bloco_de(texto, email):
@@ -293,7 +309,10 @@ def cmd_utilizador(a):
             _revogar_ligacoes(dados, email)   # ronda 13b: gravado antes de o toml mudar (o servidor pode reiniciar antes de o reler)
             cortadas.append(email)
             return novo
-        _editar_toml(caminho, senha, cortadas, depois=lambda: _revogar_depois(dados, email))      # r22 REVOGA_DEPOIS_DO_TOML_v1
+        por_fechar = []
+        _editar_toml(caminho, senha, cortadas, depois=lambda: _revogar_depois(dados, email, por_fechar))   # r22 REVOGA_DEPOIS_DO_TOML_v1
+        if por_fechar:
+            _falha(_por_fechar(email, por_fechar, f"a senha de {email} ficou guardada"))
         print(f"✓ senha de {email} guardada")
     elif a.sub == "mcp-token":
         token, h = auth.gerar_token()
@@ -341,7 +360,7 @@ def _apagar_conta(caminho: Path, email: str, conta_id: str | None = None, apagad
     partilham = sorted(x.email for x in cfg.utilizadores if x.espaco == u.espaco and x.email.lower() != u.email.lower())
     destino = None if partilham or not esp.raiz.exists() else apagados.destino_livre(cfg.dados, esp.nome)
 
-    cortadas, revogadas, registo, nao_saiu = [], [], [], []
+    cortadas, revogadas, registo, nao_saiu, por_fechar = [], [], [], [], []
 
     def tirar(t):
         if not _bloco_de(t, email):
@@ -374,7 +393,7 @@ def _apagar_conta(caminho: Path, email: str, conta_id: str | None = None, apagad
         except OSError as e:                  # não pode lançar aqui (o toml já mudou): diz-se depois, fora do trinco
             nao_saiu.append(e)
     try:
-        _editar_toml(caminho, tirar, cortadas, depois=lambda: (_revogar_depois(cfg.dados, email), mover()))   # r22 REVOGA_DEPOIS_DO_TOML_v1
+        _editar_toml(caminho, tirar, cortadas, depois=lambda: (_revogar_depois(cfg.dados, email, por_fechar), mover()))   # r22 REVOGA_DEPOIS_DO_TOML_v1
     except SystemExit:
         if registo:                       # a entrada foi gravada mas o basalt.toml não mudou: volta ao que era
             try:
@@ -392,11 +411,14 @@ def _apagar_conta(caminho: Path, email: str, conta_id: str | None = None, apagad
         alvo = cfg.dados / destino
         if nao_saiu:
             e = nao_saiu[0]
+            mais = _por_fechar(email, por_fechar, "; além disso, a conta saiu do basalt.toml", apagada=True)
             _falha(f"a conta foi apagada, mas a pasta {esp.raiz} não saiu do sítio ({e.strerror or e}) — move-a à mão para {alvo}: "
-                   f"é aí que `basalt apagados eliminar` a vai buscar (entrada {entrada['id']})")
+                   f"é aí que `basalt apagados eliminar` a vai buscar (entrada {entrada['id']}){mais}")
         msg += f"; a pasta foi para {alvo}"
     prazo = apagados.carimbo(apagados.instante(entrada["apagado_em"]) + apagados.DIAS * 86400)[:10]
     msg += f"; registo {entrada['id']}: elimina-se de vez a partir de {prazo} (`basalt apagados eliminar`)"
+    if por_fechar:                        # r25: a conta saiu, mas o comando não acabou tudo — diz-se e sai-se com código ≠ 0
+        _falha(_por_fechar(email, por_fechar, msg.replace("✓ ", "", 1), apagada=True))
     return msg
 
 

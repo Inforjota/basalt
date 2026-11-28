@@ -4,7 +4,7 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/); versões [
 
 ## [Por lançar]
 
-### Prazos dos embeddings, índice incompleto assinalado e segredos sem falsos alarmes, ronda r25 (28/11/2026)
+### Prazos dos embeddings, índice incompleto assinalado, mudança de conta que não se perde e segredos sem falsos alarmes, ronda r25 (28/11/2026)
 
 - **Indexação da noite com prazo total:** o `basalt arrumar --auto` só tinha tempo por tentativa; com um fornecedor de
   embeddings lento nos textos compridos, 8 pedaços podiam levar 32 minutos, e a reindexação que esgotava o tempo recomeçava
@@ -20,6 +20,15 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/); versões [
   sempre passa a ver o código 3 todas as noites, com o nome dela na mensagem.
 - **Segredos:** dizer que algo NÃO tem palavra-passe («sem palavra-passe (…). NAS = …», «não tem password», «no password»)
   deixa de reter a nota como se tivesse uma em claro. «senha do NAS: …» com um valor continua a reter.
+- **Mudar a senha, criar ou apagar uma conta com o servidor a correr:** a linha de comandos corta as ligações das IAs dessa
+  conta antes e depois de trocar o `basalt.toml`. Se a segunda passagem falhasse (a base das ligações ocupada mais de 10 s, o
+  comando interrompido), dizia «guardada», saía com 0 e uma ligação pedida nesse instante podia ficar viva — e valer, se o
+  `basalt.toml` antigo fosse reposto antes de o servidor reler. Agora a primeira passagem deixa na base a marca «esta conta
+  está a mudar»: enquanto lá estiver, nenhuma ligação dessa conta nasce nem vale (também depois de reiniciar o servidor), e
+  quem a tira corta tudo outra vez no mesmo passo. O pedido que chega a meio recebe «tenta outra vez» (503). O comando que
+  não consegue fechar a mudança acaba o resto (a conta fica criada, a senha guardada, a pasta movida), diz o que ficou por
+  fazer e sai com código 1; o servidor fecha-a sozinho no pedido de ligação seguinte dessa conta. Limite conhecido: se a
+  base das ligações ainda não existia quando o comando começou (o servidor nunca a usou), não há onde pôr a marca.
 
 ### IA de reserva e modelos 5.5 pela Messages API, ronda r23 (03/11/2026)
 

@@ -132,6 +132,15 @@ CREATE INDEX IF NOT EXISTS tokens_familia ON tokens (familia);
 """
 
 
+# r25 (MUDANCA_DURAVEL_v1): a linha de comandos (`utilizador senha`/`novo`/`apagar`, noutro processo) deixa em `meta`, na MESMA
+# transacção em que revoga as ligações da conta e ANTES de trocar o basalt.toml, a linha «a_mudar:<e-mail>». Enquanto lá estiver
+# nenhuma ligação nasce nem vale para esse e-mail — também depois de um reinício e também com o basalt.toml antigo reposto. Quem a
+# tira revoga, na mesma transacção, tudo o que essa conta tiver vivo. Antes a janela entre a primeira revogação e a troca do toml
+# só ficava coberta se a SEGUNDA revogação corresse bem: com a base ocupada (ou o comando interrompido) a ligação nascida nessa
+# janela ficava viva e, com o toml antigo reposto, valia.
+MUDANCA = "a_mudar:"
+
+
 def _erro_sqlite(e: sqlite3.OperationalError):
     s = str(e)
     if "locked" in s or "busy" in s or "full" in s:
@@ -605,7 +614,23 @@ class OAuth:
         with self._lock:
             return self._geracao
 
-    def _mesma_conta(self, u, desde: int) -> bool:
+    def _mudanca_fechada(self, conn, email: str) -> None:
+        """r25 (MUDANCA_DURAVEL_v1): dentro da Transacao que cria uma ligação. Há na base a marca «esta conta está a mudar»?
+        Com o trinco do basalt.toml tomado, a linha de comandos está a meio (entre revogar e trocar o toml): Ocupado (503, tenta
+        outra vez). Com o trinco livre ninguém está a meio — a marca sobrou de um comando que não acabou (base ocupada no fim,
+        interrompido, morto): tira-se aqui, revogando na mesma transacção o que a conta tiver vivo, e o pedido segue."""
+        if _uma(conn, "SELECT 1 FROM meta WHERE chave=?", (MUDANCA + email,)) is None:
+            return
+        from .auth import trinco_toml_livre
+        origem = getattr(self.aut, "_origem", None)
+        if origem is None or not trinco_toml_livre(origem):
+            raise Ocupado("a conta está a ser mudada na linha de comandos")
+        t = agora()
+        for (fid,) in conn.execute("SELECT id FROM familias WHERE email=? AND revogada IS NULL", (email,)).fetchall():
+            self._revogar_familia(conn, fid, t)
+        conn.execute("DELETE FROM meta WHERE chave=?", (MUDANCA + email,))
+
+    def _mesma_conta(self, u, desde: int, conn=None) -> bool:
         """ronda 13b: dentro da Transacao que cria uma ligação (já com as revogações pendentes gravadas): a conta autenticada no
         início do pedido ainda existe igual (espaço, senha) e não mudou desde a geração `desde` — apagada e recriada igual a meio
         do pedido também conta como mudada. Antes criava-se com o Utilizador do início, que podia já não existir.
@@ -613,7 +638,10 @@ class OAuth:
         ainda ninguém o releu) → Ocupado (503, tenta outra vez — o pedido seguinte relê). Isto corre dentro da Transacao: ou a CLI
         troca o toml depois desta verificação e a revogação que ela faz a seguir (à espera desta transacção) apanha o que se criou,
         ou trocou antes e isto recusa. Antes um pedido autenticado antes da troca criava a ligação depois da segunda revogação.
-        r22 (FECHADO_GERACAO_v1, achado R2): com o toml fechado, ou fechado depois de `desde`, nada se cria."""
+        r22 (FECHADO_GERACAO_v1, achado R2): com o toml fechado, ou fechado depois de `desde`, nada se cria.
+        r25 (MUDANCA_DURAVEL_v1): `conn` = a ligação dessa Transacao; primeiro a marca que a linha de comandos deixa na base."""
+        if conn is not None:
+            self._mudanca_fechada(conn, u.email.lower())
         marca = getattr(self.aut, "_marca_do_toml", None)
         if marca is not None and marca() not in (None, getattr(self.aut, "_marca", None)):
             raise Ocupado("o basalt.toml mudou e ainda não foi relido")
@@ -680,7 +708,9 @@ class OAuth:
             with self._bd() as conn:
                 row = _uma(conn, "SELECT f.id, f.email, f.espaco, f.cred, f.ultimo_uso, k.recurso FROM tokens k JOIN familias f ON f.id = k.familia "
                                  "WHERE k.hash=? AND k.tipo=? AND k.revogado IS NULL AND (k.expira IS NULL OR k.expira > ?) "
-                                 "AND f.revogada IS NULL", (_h(token), tipo, t))
+                                 "AND f.revogada IS NULL "
+                                 # r25 (MUDANCA_DURAVEL_v1): com a conta a meio de uma mudança na linha de comandos, nada dela vale
+                                 "AND NOT EXISTS (SELECT 1 FROM meta WHERE chave = ? || f.email)", (_h(token), tipo, t, MUDANCA))
                 if not row:
                     return None
                 fam, email, espaco, cred, ultimo, recurso = row
@@ -979,7 +1009,7 @@ class OAuth:
                         # ronda 13: o endereço saiu da lista depois do pedido — o pedido gasta-se e NUNCA se volta para lá
                         conn.execute("UPDATE pedidos SET usado=? WHERE id=?", (t, pid))
                         erro = ("e_pedido", 400)
-                    elif decisao == "permitir" and not self._mesma_conta(user, desde):
+                    elif decisao == "permitir" and not self._mesma_conta(user, desde, conn):
                         # ronda 13b: a conta foi apagada ou mudou depois de este pedido se autenticar — nada se cria para ela
                         erro = ("e_csrf", 403)
                     elif decisao == "permitir":
@@ -1233,7 +1263,7 @@ class OAuth:
         with self._bd() as conn:
             with Transacao(conn):
                 t = agora()
-                if not self._mesma_conta(u, desde):
+                if not self._mesma_conta(u, desde, conn):
                     raise ContaMudou(u.email)
                 self._limpar(conn, t)
                 # ronda 13: só contam os da senha actual — depois de a mudar, os antigos já não valem nem aparecem na lista
@@ -1251,22 +1281,31 @@ class OAuth:
         return token, familia
 
 
-def revogar_na_base(dados, email: str) -> int:
+def revogar_na_base(dados, email: str, mudanca: str | None = None) -> int:
     """ronda 13b: para a CLI (`utilizador senha`/`novo`, noutro processo, com o trinco do basalt.toml tomado): revoga JÁ na base as
     ligações desta conta, antes de o toml mudar — esperar que o servidor o relesse não chegava (parado ou reiniciado antes disso,
     com o toml antigo reposto, os tokens voltavam a valer). Uma base que não existe não tem nada a revogar e nunca se cria aqui.
-    Devolve quantas; um erro sobe (Ocupado, sqlite3.Error, OSError) e quem chama não mexe no toml."""
+    Devolve quantas; um erro sobe (Ocupado, sqlite3.Error, OSError) e quem chama não mexe no toml.
+    r25 (MUDANCA_DURAVEL_v1): `mudanca="abre"` (antes de o toml mudar) deixa, na mesma transacção, a marca «esta conta está a
+    mudar»; `mudanca="fecha"` (o toml já mudou) tira-a, também na mesma transacção em que revoga outra vez."""
+    if mudanca not in (None, "abre", "fecha"):
+        raise ValueError(mudanca)
     conn = _base_da_cli(dados)
     if conn is None:
         return 0
+    e = email.lower()
     try:
         t = agora()
         with Transacao(conn):
-            ids = [r[0] for r in conn.execute("SELECT id FROM familias WHERE email=? AND revogada IS NULL", (email.lower(),)).fetchall()]
+            ids = [r[0] for r in conn.execute("SELECT id FROM familias WHERE email=? AND revogada IS NULL", (e,)).fetchall()]
             for f in ids:
                 OAuth._revogar_familia(conn, f, t)
-    except sqlite3.OperationalError as e:
-        raise (_erro_sqlite(e) or e)
+            if mudanca == "abre":
+                conn.execute("INSERT OR REPLACE INTO meta (chave, valor) VALUES (?, ?)", (MUDANCA + e, repr(t)))
+            elif mudanca == "fecha":
+                conn.execute("DELETE FROM meta WHERE chave=?", (MUDANCA + e,))
+    except sqlite3.OperationalError as x:
+        raise (_erro_sqlite(x) or x)
     finally:
         conn.close()
     return len(ids)
@@ -1317,6 +1356,8 @@ def eliminar_na_base(dados, email: str, ate: float | None = None) -> int:
             conn.execute(f"DELETE FROM familias WHERE {cond}", args)
             if _uma(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pedidos'"):
                 conn.execute(f"DELETE FROM pedidos WHERE {cond}", args)
+            if ate is None:                # r25: a marca de uma mudança que não acabou também leva o e-mail — sai com o resto
+                conn.execute("DELETE FROM meta WHERE chave=?", (MUDANCA + e,))
     except sqlite3.OperationalError as x:
         raise (_erro_sqlite(x) or x)
     finally:

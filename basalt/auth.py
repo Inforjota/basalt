@@ -166,6 +166,28 @@ class trinco_toml:
         os.close(self.fd)
 
 
+def trinco_toml_livre(caminho: Path) -> bool:
+    """r25: NESTE instante ninguém está a editar o basalt.toml? (o flock do `trinco_toml`, sem esperar e largado logo.) Não se
+    conseguindo saber (o ficheiro do trinco não abre), False — quem pergunta trata como «alguém está a meio»."""
+    import fcntl
+    from . import caminhos
+    t = Path(caminho).with_name(Path(caminho).name + ".trinco")
+    try:
+        try:
+            fd = caminhos.abrir_trinco(t)
+        except PermissionError:            # criado por outro utilizador (ver trinco_toml): o flock não precisa de escrita
+            fd = caminhos.abrir(t.parent, [t.name])
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def gravar_toml(caminho: Path, texto: str):
     """troca o basalt.toml de uma vez (temporário único 0600 → só se carregar → os.replace); senão não mexe no verdadeiro.
     ronda 13: o ficheiro novo fica com o dono e o grupo do anterior (como o `sed -i`) — a CLI corrida como root sobre um basalt.toml

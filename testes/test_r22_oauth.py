@@ -135,20 +135,25 @@ def _na_gravacao(monkeypatch, antes_de_gravar):
 
 
 def test_cli_senha_com_o_servidor_a_correr_token_criado_antes_da_troca_nao_sobrevive(tmp_path, monkeypatch):
-    """o servidor está a correr: entre a revogação da CLI e a troca do basalt.toml cria-se um token pessoal (ainda com a senha
-    antiga). Depois, o servidor reinicia antes de reler, com o basalt.toml antigo reposto: o token valia."""
+    """o servidor está a correr: entre a revogação da CLI e a troca do basalt.toml pede-se um token pessoal (ainda com a senha
+    antiga). Depois, o servidor reinicia antes de reler, com o basalt.toml antigo reposto: o token valia.
+    r25: com a base das ligações já criada, o pedido do intervalo nem chega a criar o token — a primeira revogação deixou na
+    base a marca da conta a mudar e a resposta é «tenta outra vez» (503); ver test_r25_mudanca_duravel.py."""
     monkeypatch.delenv("BASALT_DADOS", raising=False)
     a = Srv(tmp_path)
     try:
         cid, t, cookie = tokens(a)
-        feito = _na_gravacao(monkeypatch, lambda: _pessoal_senha(a, cookie))
+        esc = _esc(a, cookie)
+        feito = _na_gravacao(monkeypatch, lambda: a.pedir("POST", "/api/ligacoes/token", {"nome": "Codex"}, esc))
         cli.main(["--config", str(a.toml), "utilizador", "senha", ANA, "--senha", NOVA])
-        assert feito and feito[0], "o token do intervalo não chegou a criar-se"
+        assert feito, "o pedido do intervalo não chegou a fazer-se"
+        st, d, _ = feito[0]
+        assert st == 503, ("a meio da mudança de senha criou-se uma ligação", st, d)
     finally:
         a.parar()                                      # sem nenhum pedido depois da troca: o servidor não a releu
     b = _reiniciar(tmp_path, a)                        # o basalt.toml antigo (a senha antiga) volta ao sítio
     try:
-        assert mcp(b, feito[0])[0] == 401, "o token criado entre a revogação e a troca do basalt.toml sobreviveu"
+        assert _vivas(b, ANA) == 0, "ficou uma ligação viva depois de a senha mudar"
         assert mcp(b, t["access_token"])[0] == 401
     finally:
         b.parar()
