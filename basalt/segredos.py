@@ -13,7 +13,8 @@ O que conta como segredo:
   «password: unchanged»).
 
 Falar de passwords sem as escrever continua a poder gravar-se: «senha: está no cofre», «password: ver_no_cofre»,
-«mudar a password todos os meses», «senha do NAS: https://cofre.exemplo.pt».
+«mudar a password todos os meses», «senha do NAS: https://cofre.exemplo.pt». E dizer que NÃO há password também: em
+«sudo sem palavra-passe (ver a configuração). Modelo = DS1825+» a frase da palavra-passe acabou antes do «=» (ronda 25).
 """
 from __future__ import annotations
 
@@ -109,6 +110,51 @@ _PROPRIEDADE_RX = re.compile(r"(?i)\b(?:estado|tipo|formato|for[çc]a|compriment
 _DESCRICAO_MAX = 16
 _DESCRITIVA_RX = re.compile(r"(?i)(?:[aií]d[ao]s?|ic[ao]s?|[áa]vel|[íi]vel|veis|mente|[çc][ãa]o|[çc][õo]es)$")
 
+# ronda 25 (negações): «sudo sem palavra-passe (ver a configuração). Modelo = DS1825+» ficava retida — a palavra-chave, 40
+# caracteres de folga e um «=» qualquer chegavam, mesmo com a frase da palavra-passe já fechada. Uma declaração deixa de
+# contar só quando as TRÊS coisas se verificam (cada uma sozinha não chega; na dúvida, retém):
+#   1) a ÚLTIMA palavra-chave antes do «:»/«=» vem logo a seguir a uma negação («sem», «não tem», «without», «no»…);
+#   2) entre essa palavra-chave e o «:»/«=» a frase acaba (. ! ? ; seguido de espaço);
+#   3) o que vem depois do fim da frase é um rótulo próprio («Modelo», «NAS», «Porta») e não uma continuação que ainda fala
+#      da password («Agora», «A nova», «Valor», «Código»…).
+# Assim fica igual ao que o texto de depois do ponto daria sozinho («Modelo = DS1825+» nunca foi retido), e continuam
+# retidos «sem password antes; a senha nova: …» (a última palavra-chave não é negada), «vinha sem password e pus = …» (a
+# frase não acabou), «mete no password do router: …» (idem) e «Antes: sem password. Agora = …» (continuação).
+_NEGACAO_RX = re.compile(
+    r"(?i)(?:\bsem(?:\s+(?:a|uma|qualquer|nenhuma))?|\bnenhuma|"
+    r"\bn[ãa]o\s+(?:tem|t[êe]m|h[áa]|usa|usam|pede|pedem|exige|exigem|requer|leva|precisa(?:m)?\s+de)(?:\s+(?:a|uma|qualquer|nenhuma))?|"
+    r"\bwithout(?:\s+(?:a|any|the))?|\bno|"
+    r"\b(?:does\s+not|doesn['\u2019]t|do\s+not|don['\u2019]t|has\s+no|have\s+no)(?:\s+(?:have|need|require|use))?(?:\s+(?:a|any))?)\s+$")
+_FIM_DE_FRASE_RX = re.compile(r"[.!?;][)\]\"'`\u00bb\u201d\u2019*_]*\s+")
+_CONTINUACAO_RX = re.compile(
+    r"(?i)(?<![^\W\d_])(?:agora|actual|atual|actualmente|atualmente|nov[ao]|antig[ao]|antes|depois|passou|passa|ficou|fica|[ée]|era|"
+    r"foi|ser[áa]|valor|pus|meti|mudei|troquei|usar|usa|usei|el[ae]|est[ae]|ess[ae]|aquela|dela|dele|minha|meu|sua|seu|"
+    r"c[óo]digo|pin|chave|segredo|credenciais|credencial|acesso|login|token|pass|pwd|pw|"
+    r"now|new|old|current|currently|then|later|before|after|value|is|was|set|use|used|it|its|this|that|mine|my|"
+    r"key|secret|code|credentials?|passphrase)(?![^\W\d_])")
+
+
+def _so_nega(txt, m):
+    """ronda 25: True quando a declaração do match só diz que NÃO há password e o valor pertence à frase seguinte."""
+    chave = None
+    for k in _PALAVRA_CHAVE_RX.finditer(txt, m.start(), m.start(1)):
+        chave = k
+    if chave is None or not _NEGACAO_RX.search(txt[max(0, chave.start() - 40):chave.start()]):
+        return False
+    fins = [i for i in (txt.find(":", chave.end(), m.start(1)), txt.find("=", chave.end(), m.start(1))) if i >= 0]
+    if not fins:
+        return False
+    meio = txt[chave.end():min(fins)]
+    fim = None
+    for f in _FIM_DE_FRASE_RX.finditer(meio):
+        fim = f
+    if fim is None:
+        return False
+    rotulo = meio[fim.end():].strip()
+    if not re.search(r"[^\W\d_]{2,}", rotulo) or _CONTINUACAO_RX.search(rotulo):
+        return False
+    return True
+
 
 def _contexto(txt, m):
     """(texto de antes da declaração, declaração até ao valor) — a declaração é a da última palavra-chave do match."""
@@ -124,12 +170,16 @@ def _contexto(txt, m):
 
 def _password_em_claro(txt: str) -> bool:
     for m in PASSWORD_RX.finditer(txt):
+        if _so_nega(txt, m):
+            continue
         if _DATA_HORA_RX.match(m.group(1)):
             antes, decl = _contexto(txt, m)
             if _VALIDADE_RX.search(antes + decl):
                 continue
         return True
     for m in SO_LETRAS_RX.finditer(txt):
+        if _so_nega(txt, m):
+            continue
         v = m.group(1)
         if _MAIUSCULA_NO_MEIO_RX.search(v):
             return True
