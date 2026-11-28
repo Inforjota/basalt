@@ -5177,6 +5177,13 @@ function renderConflito(nota, conflito, centro, contexto, geracaoVista, verifica
       resolveConflito: true,           // o conflito só sai quando esta gravação acabar bem
       conflitoQuando: conflito.quando  // … e só se ainda for ESTE conflito (não um mais novo, de outro separador)
     };
+    // r25 (JUNTAR_PROVENIENCIA_v1): a nota das duas versões é um objecto NOVO e não vinha no registo das leituras; o editor
+    // tirava então um retrato de agora (sem época persistente) e a pré-visualização não tinha com que comparar a época lida.
+    // Leva a proveniência da nota que se leu: a pré-visualização compara com a época dessa leitura, como na nota normal.
+    if(RETRATO_DE){
+      var retratoOrigem = RETRATO_DE.get(nota);
+      if(retratoOrigem) RETRATO_DE.set(notaMesclada, retratoOrigem);
+    }
     ABRIR_EM_EDICAO = nota.nome;
     renderNotaCompleta(notaMesclada, centro, contexto, verificar);   // r22 (VERIFICA_SEMPRE_v1)
   });

@@ -23,7 +23,7 @@ def test_versao_da_cache_e_v17_e_o_activate_tira_as_da_v16_mas_guarda_as_marcas_
 
 
 def test_versao_da_cache_e_v18_e_o_activate_tira_as_da_v17_mas_guarda_as_marcas_e_a_epoca():
-    assert VER == "basalt-v18", VER
+    assert int(VER.rsplit("v", 1)[1]) >= 18, VER                 # r25: v19 (test_r25_sw confere a exacta)
     r = sw([], evento="activate", caches={"basalt-v17-app": ["/"], "basalt-v17-vendor": ["/static/vendor/x.js"],
                                           "basalt-v17-api-d-a": ["/api/notas"], "basaltcfg-epoca": ["/__epoca"],
                                           "basaltcfg-apagadas-d-a": ["/api/nota?nome=x"]})

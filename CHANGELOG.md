@@ -6,6 +6,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/); versões [
 
 ### Prazos dos embeddings, índice incompleto assinalado, mudança de conta que não se perde e segredos sem falsos alarmes, ronda r25 (28/11/2026)
 
+> **Depois de actualizar:** a página mudou — o service worker passa a `basalt-v19` (a cache `basalt-v18` sai sozinha na
+> primeira visita). Nada mais a fazer.
+
 - **Indexação da noite com prazo total:** o `basalt arrumar --auto` só tinha tempo por tentativa; com um fornecedor de
   embeddings lento nos textos compridos, 8 pedaços podiam levar 32 minutos, e a reindexação que esgotava o tempo recomeçava
   no mesmo processo, sem limite. Agora cada corrida da noite tem cerca de 28 minutos por espaço, grava o que fez (de minuto a
@@ -29,6 +32,10 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/); versões [
   não consegue fechar a mudança acaba o resto (a conta fica criada, a senha guardada, a pasta movida), diz o que ficou por
   fazer e sai com código 1; o servidor fecha-a sozinho no pedido de ligação seguinte dessa conta. Limite conhecido: se a
   base das ligações ainda não existia quando o comando começou (o servidor nunca a usou), não há onde pôr a marca.
+- **«Juntar à mão» e a troca de conta noutro separador:** a pré-visualização do editor aberto pelo «Juntar à mão» de um
+  conflito não comparava a época da cópia com a da nota que se leu (a nota das duas versões é nova e não trazia a
+  proveniência), por isso podia voltar a desenhar o texto da conta anterior quando a troca de conta só se via ainda na
+  época guardada. Agora leva a proveniência da nota lida e a pré-visualização trava como na nota normal.
 
 ### IA de reserva e modelos 5.5 pela Messages API, ronda r23 (03/11/2026)
 
