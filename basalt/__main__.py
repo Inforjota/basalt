@@ -735,6 +735,8 @@ def cmd_guarda_factos(a):
         regras, erros = factos_vivos.regras_do_ficheiro(caminho)
         for r in regras:
             print(f"✓ {r.nome}: {len(r.afirma)} afirmação(ões), {len(r.leu)} fonte(s)" + (f" · ler: {r.ler}" if r.ler else ""))
+            if r.ler and not any(p.search(r.ler) for p in r.leu):   # correr o `ler` não basta: a guarda volta a travar
+                print(f"⚠ {r.nome}: o comando de `ler` não bate em nenhum `leu` — quem o correr continua travado no turno seguinte")
         for e in erros:
             print(f"✗ {e}")
         if not regras and not erros:

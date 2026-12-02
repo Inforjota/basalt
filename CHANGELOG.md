@@ -10,7 +10,9 @@ Formato: [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/); versões [
   IA afirmava de memória mesmo com a nota certa no Basalt — «não tens TPU» com ele na prateleira. Cada regra diz o que a
   resposta não pode afirmar (`afirma`) sem que no mesmo turno uma ferramenta tenha lido a fonte (`leu`). O novo subcomando
   é um hook «Stop» do Claude Code: trava o fim da resposta e diz à IA o que ler (`ler`, que o Basalt nunca corre). Falha
-  sempre aberto e nunca trava duas vezes seguidas. `--verificar` mostra as regras e os erros. Sem regras no `basalt.toml`
+  sempre aberto e nunca trava duas vezes seguidas. O turno começa na última mensagem escrita pela pessoa (compactações,
+  avisos de tarefas e texto de hooks não o cortam) e do transcript lê-se só o fim, para caber nos 10 s em sessões de
+  vários GB. `--verificar` mostra as regras e os erros, e avisa se o comando de `ler` não bate em nenhum `leu`. Sem regras no `basalt.toml`
   nada muda. Como ligar e o que dizer ao ChatGPT: [docs/MCP.md](docs/MCP.md#nunca-de-cabeça-factos-vivos).
 
 ### Prazos dos embeddings, índice incompleto assinalado, mudança de conta que não se perde e segredos sem falsos alarmes, ronda r25 (28/11/2026)

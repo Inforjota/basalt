@@ -171,13 +171,14 @@ com ele na prateleira. A partir da r26, o `basalt.toml` pode listar estes factos
 [[factos_vivos.regra]]
 nome   = "stock"
 afirma = ['\b(n[ãa]o\s+(tenho|tens|h[áa])|sem|esgotad[oa])\b[^.\n]{0,70}\bstock\b']
-leu    = ['gerar_stock', 'vivo--stock']
+leu    = ['stock\.py', 'vivo--stock']
 ler    = "python3 ~/ferramentas/stock.py --texto"
 ```
 
 - `afirma`: expressões (Python, sem distinguir maiúsculas) do que a resposta não pode dizer sem ter lido;
 - `leu`: basta uma aparecer no que as ferramentas correram ou devolveram **nesse turno** (desde a última mensagem tua);
-- `ler`: o comando que se mostra à IA — o Basalt nunca o corre.
+- `ler`: o comando que se mostra à IA — o Basalt nunca o corre. Tem de bater num `leu` (aqui, `stock\.py`), senão quem o
+  corre continua travado; o `--verificar` avisa.
 
 **Claude Code** — acrescenta ao `~/.claude/settings.json`:
 
@@ -187,8 +188,12 @@ ler    = "python3 ~/ferramentas/stock.py --texto"
 ```
 
 Quando a resposta afirma um facto vivo sem o ter lido, o hook devolve `{"decision": "block"}` com a regra e o comando:
-o Claude não termina, vai ler e corrige. Nunca trava duas vezes seguidas o mesmo fim de resposta (`stop_hook_active`) e
-falha sempre aberto: um `basalt.toml` partido, uma regra inválida ou um transcript ilegível deixam a resposta passar.
+o Claude não termina, vai ler e corrige. Nunca trava duas vezes seguidas o mesmo fim de resposta (`stop_hook_active`: se
+outro hook «Stop» já travou, este deixa passar) e falha sempre aberto: um `basalt.toml` partido ou um transcript ilegível
+deixam a resposta passar, e uma regra inválida fica de fora (as outras continuam a valer).
+O turno começa na última mensagem escrita por ti: o resumo de uma compactação, os avisos de tarefas em fundo, as mensagens
+de outras sessões e o texto que os hooks injectam não o cortam. Do transcript lê-se só o fim (4 MB, até 64 MB se o turno
+for mais comprido), para caber nos 10 s mesmo em sessões de vários GB.
 `basalt guarda-factos --verificar` mostra as regras que valem e os erros (sai 1 se houver algum).
 
 **ChatGPT, Claude no site e outras IAs por MCP** não têm hooks: põe a mesma regra nas instruções delas («antes de afirmar

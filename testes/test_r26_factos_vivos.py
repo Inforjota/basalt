@@ -174,3 +174,78 @@ def test_cli_verificar(tmp_path, cfg):
     mau.write_text("[[factos_vivos.regra]]\nnome='x'\nafirma=['(']\nleu=['y']\n", encoding="utf-8")
     r = _cli("--config", str(mau), "guarda-factos", "--verificar")
     assert r.returncode == 1 and "✗" in r.stdout
+
+
+# ── r26b: o formato real do transcript do Claude Code — mensagens type=user que NÃO são a pessoa não cortam o turno ──
+
+def _meta(texto):
+    return {"type": "user", "isMeta": True, "message": {"role": "user", "content": texto}}
+
+
+def _humano(texto):
+    return {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": texto}}
+
+
+_LEITURA = [_a(_uso("python3 gerar_stock_pdf.py --texto")), _res("TPU 0")]
+_AFIRMA = _a(_txt("Não tens TPU em stock."))
+
+
+@pytest.mark.parametrize("injectada", [
+    _meta("Stop hook feedback: [outro hook] falta X"),
+    _meta("[Image: source: /tmp/x.png]"),
+    {"type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True,
+     "message": {"role": "user", "content": "This session is being continued from a previous conversation…"}},
+    {"type": "user", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": "<task-notification>…"}},
+    {"type": "user", "origin": {"kind": "peer", "from": "outra"}, "message": {"role": "user", "content": "recado de outra sessão"}},
+    _u("<local-command-stdout>Set model to x</local-command-stdout>"),
+    _u("<system-reminder>The session …</system-reminder>"),
+    {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}},
+], ids=["stop-hook", "imagem", "compactacao", "tarefa", "outra-sessao", "slash-stdout", "system-reminder", "interrompido"])
+def test_mensagem_que_nao_e_a_pessoa_nao_corta_o_turno(tmp_path, cfg, injectada):
+    t = _transcript(tmp_path, [_humano("tenho TPU?"), *_LEITURA, injectada, _AFIRMA])
+    assert _hook(cfg, t) == ""                       # a leitura antes da mensagem injectada continua a contar
+    t = _transcript(tmp_path, [_humano("tenho TPU?"), _a(_txt("Não tens TPU em stock.")), injectada, _a(_txt("Pronto."))])
+    assert json.loads(_hook(cfg, t))["decision"] == "block"   # e a afirmação antes dela continua no turno
+
+
+def test_pessoa_com_aviso_do_sistema_a_frente_marca_o_inicio(tmp_path, cfg):
+    pedido = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": [
+        {"type": "text", "text": "<system-reminder>contexto</system-reminder>"}, {"type": "text", "text": "e PETG?"}]}}
+    t = _transcript(tmp_path, [_humano("stock?"), *_LEITURA, _a(_txt("Tens.")), pedido, _a(_txt("Não tens PETG em stock."))])
+    assert json.loads(_hook(cfg, t))["decision"] == "block"
+
+
+def test_le_so_a_cauda_e_alarga_se_o_turno_nao_couber(tmp_path, cfg, monkeypatch):
+    enchimento = [_a(_txt("x" * 300)) for _ in range(40)]           # ~13 KB de resposta sem afirmação
+    t = _transcript(tmp_path, [_humano("antigo"), _a(_uso("gerar_stock")), _res("TPU 2"),
+                               _humano("tenho TPU?"), *_LEITURA, *enchimento, _AFIRMA])
+    monkeypatch.setattr(fv, "CAUDA_INICIAL", 1000)                   # o início do turno não está nos últimos 1000 bytes
+    monkeypatch.setattr(fv, "CAUDA_MAX", 1 << 20)
+    assert _hook(cfg, t) == ""                                       # alargou até achar a pessoa e a leitura
+    t = _transcript(tmp_path, [_humano("antigo"), *_LEITURA, _humano("tenho TPU?"), *enchimento, _AFIRMA])
+    assert json.loads(_hook(cfg, t))["decision"] == "block"          # e não foi buscar a leitura do turno anterior
+
+
+def test_turno_maior_que_a_janela_maxima_avalia_o_que_coube(tmp_path, cfg, monkeypatch):
+    enchimento = [_a(_txt("x" * 300)) for _ in range(40)]
+    t = _transcript(tmp_path, [_humano("tenho TPU?"), *enchimento, _AFIRMA])
+    monkeypatch.setattr(fv, "CAUDA_INICIAL", 1000)
+    monkeypatch.setattr(fv, "CAUDA_MAX", 4000)
+    assert json.loads(_hook(cfg, t))["decision"] == "block"          # a 1.ª linha cortada não rebenta nada
+
+
+def test_ultima_resposta_ainda_fora_do_transcript(tmp_path, cfg):
+    t = _transcript(tmp_path, [_humano("tenho TPU?"), _a(_txt("Vou ver."))])
+    assert _hook(cfg, t) == ""
+    assert json.loads(_hook(cfg, t, last_assistant_message="Não tens TPU em stock."))["decision"] == "block"
+    t = _transcript(tmp_path, [_humano("tenho TPU?"), *_LEITURA, _AFIRMA])
+    assert _hook(cfg, t, last_assistant_message="Não tens TPU em stock.") == ""
+
+
+def test_cli_verificar_avisa_quando_ler_nao_bate_em_leu(tmp_path, cfg):
+    r = _cli("--config", str(cfg), "guarda-factos", "--verificar")
+    assert r.returncode == 0 and "⚠ stock" in r.stdout              # «python3 stock.py» não bate em 'gerar_stock'
+    bom = tmp_path / "bom.toml"
+    bom.write_text("[[factos_vivos.regra]]\nnome='s'\nafirma=['x']\nleu=['stock\\.py']\nler='python3 stock.py'\n", encoding="utf-8")
+    r = _cli("--config", str(bom), "guarda-factos", "--verificar")
+    assert r.returncode == 0 and "⚠" not in r.stdout
