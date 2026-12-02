@@ -722,6 +722,33 @@ def cmd_estado(a):
         print(f" espaço {esp.nome:16} {n:5} notas · cópia {c:5} · {esp.real}")
 
 
+def cmd_guarda_factos(a):
+    """r26 (FACTOS_VIVOS_v1): hook «Stop» do Claude Code — ver basalt/factos_vivos.py. Sem --verificar nunca falha."""
+    from . import factos_vivos
+    try:
+        caminho = config._ficheiro(a.config)
+    except Exception:
+        caminho = None
+    if a.verificar:
+        if not caminho:
+            _falha("não encontro o basalt.toml (usa --config, BASALT_CONFIG, ./basalt.toml ou ~/.config/basalt/basalt.toml)")
+        regras, erros = factos_vivos.regras_do_ficheiro(caminho)
+        for r in regras:
+            print(f"✓ {r.nome}: {len(r.afirma)} afirmação(ões), {len(r.leu)} fonte(s)" + (f" · ler: {r.ler}" if r.ler else ""))
+        for e in erros:
+            print(f"✗ {e}")
+        if not regras and not erros:
+            print("(sem [[factos_vivos.regra]] neste basalt.toml — a guarda deixa tudo passar)")
+        raise SystemExit(1 if erros else 0)
+    try:
+        entrada = sys.stdin.read()
+    except Exception:
+        entrada = ""
+    out = factos_vivos.hook(entrada, caminho)
+    if out:
+        print(out)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="basalt", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", "-c", default=os.environ.get("BASALT_CONFIG") or None, help="basalt.toml")
@@ -774,6 +801,9 @@ def main(argv=None):
     p.add_argument("pasta"); p.add_argument("--simular", action="store_true", help="só dizer o que faria"); p.add_argument("--utilizador", "-u", default=""); p.set_defaults(fn=cmd_importar)
     p = sub.add_parser("exportar", help="copiar a memória para uma pasta (abre-se no Obsidian)")
     p.add_argument("pasta"); p.add_argument("--utilizador", "-u", default=""); p.set_defaults(fn=cmd_exportar)
+    p = sub.add_parser("guarda-factos", help="hook «Stop» do Claude Code: trava respostas que afirmam um facto vivo sem o ler ([factos_vivos])")
+    p.add_argument("--verificar", action="store_true", help="mostrar as regras do basalt.toml e os erros, sem ler o stdin")
+    p.set_defaults(fn=cmd_guarda_factos)
     p = sub.add_parser("mcp", help="servidor MCP por stdio"); p.add_argument("--utilizador", "-u", default=""); p.set_defaults(fn=cmd_mcp)
 
     a = ap.parse_args(argv)

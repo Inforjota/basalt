@@ -160,3 +160,38 @@ parece uma password ou chave em claro** (não se grava; o Basalt sugere o cofre)
 - O servidor nunca executa o conteúdo das notas; devolve texto. O que um agente lê numa nota é **dado**, não instrução — isso
   é regra do cliente, e vale a pena lembrá-la no prompt do sistema do agente.
 - O MCP por HTTP sem TLS só faz sentido em `127.0.0.1`; em rede, sempre `https://` (o proxy à frente trata dos certificados).
+
+## Nunca de cabeça (factos vivos)
+
+Uma IA com boa memória continua a enganar-se no que muda todos os dias: o stock, as tarefas abertas, um saldo, uma quota.
+A nota certa existe, mas a IA responde do que se lembra (ou do resumo de uma conversa compactada) e diz «não tens TPU»
+com ele na prateleira. A partir da r26, o `basalt.toml` pode listar estes factos:
+
+```toml
+[[factos_vivos.regra]]
+nome   = "stock"
+afirma = ['\b(n[ãa]o\s+(tenho|tens|h[áa])|sem|esgotad[oa])\b[^.\n]{0,70}\bstock\b']
+leu    = ['gerar_stock', 'vivo--stock']
+ler    = "python3 ~/ferramentas/stock.py --texto"
+```
+
+- `afirma`: expressões (Python, sem distinguir maiúsculas) do que a resposta não pode dizer sem ter lido;
+- `leu`: basta uma aparecer no que as ferramentas correram ou devolveram **nesse turno** (desde a última mensagem tua);
+- `ler`: o comando que se mostra à IA — o Basalt nunca o corre.
+
+**Claude Code** — acrescenta ao `~/.claude/settings.json`:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "timeout": 10,
+  "command": "python3 -m basalt --config ~/basalt-dados/basalt.toml guarda-factos"}]}]}}
+```
+
+Quando a resposta afirma um facto vivo sem o ter lido, o hook devolve `{"decision": "block"}` com a regra e o comando:
+o Claude não termina, vai ler e corrige. Nunca trava duas vezes seguidas o mesmo fim de resposta (`stop_hook_active`) e
+falha sempre aberto: um `basalt.toml` partido, uma regra inválida ou um transcript ilegível deixam a resposta passar.
+`basalt guarda-factos --verificar` mostra as regras que valem e os erros (sai 1 se houver algum).
+
+**ChatGPT, Claude no site e outras IAs por MCP** não têm hooks: põe a mesma regra nas instruções delas («antes de afirmar
+o que tenho/não tenho, lê a nota viva») e mantém o facto numa nota que o Basalt indexa, para a pesquisa o trazer.
+
+O hook só lê o transcript local da sessão e o `basalt.toml`; não envia nada para lado nenhum.

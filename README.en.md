@@ -81,6 +81,10 @@ claude mcp add basalt -- python3 -m basalt --config ~/basalt-data/basalt.toml mc
 Then, in Claude Code: "search my notes for what I decided about the server", "append to note `project_x` that …".
 Claude (web/phone) and ChatGPT over OAuth, Codex and Cursor over HTTP with a token, and the conflict protocol: [docs/MCP.md](docs/MCP.md).
 
+**Never from memory:** some facts change every day (stock, tasks, balances) and the AI should not state them from memory.
+With `[[factos_vivos.regra]]` in `basalt.toml` and `basalt guarda-factos` as a Claude Code «Stop» hook, an answer that says
+"you have no X in stock" without reading the source in that turn is blocked and the AI goes and reads it. See [docs/MCP.md](docs/MCP.md#nunca-de-cabeça-factos-vivos).
+
 ## Layout
 
 ```

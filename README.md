@@ -70,6 +70,10 @@ claude mcp add basalt -- python3 -m basalt --config ~/basalt-dados/basalt.toml m
 Depois, no Claude Code: «procura nas minhas notas o que decidi sobre o servidor», «acrescenta à nota `projecto_x` que …».
 Claude (site/telemóvel) e ChatGPT por OAuth, Codex e Cursor por HTTP com token, e o protocolo de conflito: [docs/MCP.md](docs/MCP.md).
 
+**Nunca de cabeça:** há factos que mudam todos os dias (stock, tarefas, saldos) e que a IA não deve afirmar de memória.
+Com `[[factos_vivos.regra]]` no `basalt.toml` e `basalt guarda-factos` como hook «Stop» do Claude Code, a resposta que
+diz «não tens X em stock» sem ter lido a fonte nesse turno é travada e a IA vai ler. Ver [docs/MCP.md](docs/MCP.md#nunca-de-cabeça-factos-vivos).
+
 ## Como está arrumado
 
 ```

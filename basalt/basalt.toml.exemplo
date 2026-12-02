@@ -99,3 +99,10 @@ fontes_de_confianca = ["web", "terminal", "cli", "mcp"]
 
 # [avisos]                         # opcional: cada ALERTA (sincronização, verificador…) corre também este comando, em fundo
 # comando = ["/usr/local/bin/notificar", "--titulo", "Basalt"]   # recebe a mensagem como último argumento (passwords tapadas)
+
+# [[factos_vivos.regra]]           # opcional (r26): «nunca de cabeça» — a IA não afirma este facto sem o ter lido no MESMO turno
+# nome   = "stock"                 # `basalt guarda-factos` é o hook «Stop» do Claude Code que confere (ver docs/MCP.md)
+# afirma = ['\b(n[ãa]o\s+(tenho|tens|h[áa])|sem|esgotad[oa])\b[^.\n]{0,70}\bstock\b']   # o que a resposta não pode dizer de cabeça
+# leu    = ['gerar_stock', 'vivo--stock']                # basta UMA aparecer no que as ferramentas leram ou correram nesse turno
+# ler    = "python3 ~/ferramentas/stock.py --texto"      # só se mostra à IA; o Basalt nunca corre este comando
+#                                  # expressões regulares do Python, sem distinguir maiúsculas; `basalt guarda-factos --verificar`
